@@ -163,14 +163,80 @@ def generate_briefing_with_gemini(news_list, history_events):
 
 
 def clean_markdown_for_tts(md_text):
-    text = f"各位早上好，現在為您播報 {TODAY_STR} 的香港教育新聞早報。\n\n" + md_text
-    text = re.sub(r'\[原文\]\(https?://[^)]+\)', '', text)
-    text = re.sub(r'\[([^]]+)\]\(https?://[^)]+\)', r'\1', text)
-    text = re.sub(r'https?://\S+', '', text)
-    text = re.sub(r'[📌📱🏫🎓📰*#>`\-_]', ' ', text)
-    text = re.sub(r'\[([^]]+)\]', r'，據\1報導，', text)
-    text = re.sub(r'\n{2,}', '\n', text)
-    text = re.sub(r'[ \t]{2,}', ' ', text)
+    """將簡報 Markdown 轉為口播稿：
+    1. 刪除頭部說明（標題/發佈日期/主編），從第一個內容板塊開始；
+    2. 正文中「據XX報導」式來源標註全部移除，改為整條新聞播報完後一次性說明來源；
+    3. 頭條編號後停頓約 0.3 秒（逗號），標題內中日文字間的空格停頓約 0.5 秒（省略號）。
+    edge-tts 不支援 SSML 停頓標籤，停頓一律用標點近似實現。"""
+    lines = md_text.split("\n")
+
+    # --- 1. 去除頭部說明文字 ---
+    start_idx = 0
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if s.startswith("###") or s.startswith("📌") or "📌" in s:
+            start_idx = i
+            break
+    body_lines = lines[start_idx:]
+
+    # --- 2. 按空行/分隔線分塊（一塊 = 一條完整新聞或一個板塊小項） ---
+    blocks, cur = [], []
+    for ln in body_lines:
+        if ln.strip() in ("", "---"):
+            if cur:
+                blocks.append(cur)
+                cur = []
+            continue
+        cur.append(ln)
+    if cur:
+        blocks.append(cur)
+
+    out_parts = []
+    for blk in blocks:
+        text = "\n".join(blk)
+
+        # 先移除連結，避免把連結文字誤當來源
+        text = re.sub(r'\[原文\]\(https?://[^)]+\)', '', text)
+        text = re.sub(r'\[([^]]+)\]\(https?://[^)]+\)', r'\1', text)
+        text = re.sub(r'https?://\S+', '', text)
+
+        # 收集塊內所有來源標註（`[來源]` 或 [來源]），隨後從正文中刪除
+        sources = re.findall(r'`?\[([^]]+)\]`?', text)
+        text = re.sub(r'`?\[([^]]+)\]`?', '', text)
+
+        # 編號後停頓約 0.3 秒：「1. 標題」→「1，標題」
+        text = re.sub(r'(?m)^(\s*)(\d+)[\.、．]\s*', r'\1\2，', text)
+
+        # 符號清理（emoji、Markdown 標記、反引號等）
+        text = re.sub(r'[📌📱🏫🎓🌐📰*#>`\-_|]', ' ', text)
+
+        # 標題內中日文字間的空格 → 停頓約 0.5 秒（省略號）
+        # 僅處理漢字/中文括引號/數字兩側的空格，避免破壞英文單詞間空格
+        text = re.sub(r'(?<=[\u4e00-\u9fff」』）】\d])\s+(?=[\u4e00-\u9fff「『（【\d])', '……', text)
+
+        # 壓縮多餘空白
+        text = re.sub(r'[ \t]{2,}', ' ', text)
+        text = re.sub(r'\n{2,}', '\n', text)
+        text = text.strip()
+
+        # 整條新聞播報完，一次性說明來源
+        if sources:
+            uniq = []
+            for grp in sources:
+                for part in re.split(r'[、,，/]', grp):
+                    p = part.strip()
+                    if p and p != "原文" and p not in uniq:
+                        uniq.append(p)
+            if uniq:
+                if text.endswith("。"):
+                    text = text[:-1]
+                text += "。本條消息來源：" + "、".join(uniq) + "。"
+
+        if text:
+            out_parts.append(text)
+
+    text = "\n".join(out_parts)
+    text = f"各位早上好，現在為您播報 {TODAY_STR} 的香港教育新聞早報。\n\n" + text
     text += "\n\n以上是今日香港教育新聞早報的全部內容，感謝您的收聽，祝您有愉快的一天。"
     return text.strip()
 
