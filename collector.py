@@ -245,6 +245,70 @@ def collect_google_news_hk():
     return results
 
 
+def collect_international_media():
+    """國際媒體看香港教育：BBC/CNN/聯合早報/CNA/Reuters/Guardian（經 Google News 站內查詢）。
+    嚴格教育門檻：標題必須含國際教育英文詞（或聯合早報中文教育詞），且與香港明確相關。"""
+    queries = [
+        ("Hong Kong education OR school OR university OR DSE OR students site:bbc.com", "en"),
+        ("Hong Kong education OR school OR university OR students OR DSE site:cnn.com", "en"),
+        ("Hong Kong education OR university OR students OR school site:channelnewsasia.com", "en"),
+        ("Hong Kong education OR university OR students OR DSE site:reuters.com", "en"),
+        ("Hong Kong schools OR education OR university OR students site:theguardian.com", "en"),
+        ("Hong Kong education OR school OR university OR students OR DSE site:zaobao.com.sg", "en"),
+    ]
+    # 國際教育詞（英文）與中文教育詞（聯合早報用）
+    intl_edu_en = ("education", "school", "university", "student", "teacher",
+                   "dse", "campus", "admission", "exam", "college", "professor",
+                   "kindergarten", "classroom", "curriculum", "tuition", "enrolment", "enrollment")
+    intl_edu_zh = ("教育", "大學", "學校", "學生", "教師", "DSE", "課程", "收生", "招生", "校園", "升學")
+    hk_required_en = ("hong kong", "hongkong")
+    hk_required_zh = ("香港", "港大", "中大", "港府")
+    results = []
+    seen_links = set()
+    for q, lang in queries:
+        if lang == "en":
+            url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl=en-HK&gl=HK&ceid=HK:en"
+        else:
+            url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl=zh-HK&gl=HK&ceid=HK:zh-Hant"
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=15)
+            feed = feedparser.parse(resp.content)
+            q_count = 0
+            for e in feed.entries[:100]:
+                title = e.get("title", "").strip()
+                summary = e.get("summary", "") or ""
+                link = decode_google_news_url(e.get("link", "").strip())
+                dt = parse_rss_dt(e)
+                if not dt or not in_window(dt) or link in seen_links:
+                    continue
+                parts = title.rsplit(" - ", 1)
+                clean_title = parts[0]
+                src_name = parts[1] if len(parts) > 1 else "國際媒體"
+                low = clean_title.lower()
+                # 嚴格門檻：必須與香港明確相關 + 含教育詞（標題或摘要）
+                if lang == "en":
+                    hk_ok = any(k in low for k in hk_required_en) or any(k in clean_title for k in hk_required_zh)
+                    edu_ok = any(k in low for k in intl_edu_en) or any(k in summary.lower() for k in intl_edu_en)
+                else:
+                    text = clean_title + summary
+                    hk_ok = any(k in text for k in hk_required_zh)
+                    edu_ok = any(k in text for k in intl_edu_zh)
+                if not hk_ok or not edu_ok:
+                    continue
+                if is_ad_or_evergreen(clean_title, link):
+                    continue
+                seen_links.add(link)
+                q_count += 1
+                results.append({
+                    "title": clean_title, "link": link, "src": src_name, "cat": "國際媒體",
+                    "dt": fmt_dt(dt), "desc": clean_title
+                })
+            print(f"[INFO] International query [{q[:45]}]: {q_count} items")
+        except Exception as ex:
+            print(f"[WARN] International query '{q}' failed: {ex}")
+    return results
+
+
 def collect_lihkg():
     results = []
     lihkg_headers = {
@@ -441,6 +505,7 @@ def main():
     all_items = []
     all_items.extend(collect_rss_sources())
     all_items.extend(collect_google_news_hk())
+    all_items.extend(collect_international_media())
     all_items.extend(collect_lihkg())
 
     deduped = []
