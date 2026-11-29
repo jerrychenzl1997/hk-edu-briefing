@@ -77,7 +77,11 @@ def generate_briefing_with_gemini(news_list, history_events):
      * 處理方式：保留英文原題（或聯合早報中文原題），隨後以中文撰寫 1～2 句核心要點與視角解讀（該媒體的報導角度與本地媒體有何不同）。
      * 標註格式示例：`**International Perspective｜BBC：Hong Kong to restructure primary education**（BBC 從國民教育角度解讀小學課程重構…）[原文](連結)`
      * 若同一事件本地媒體已報導，在此板塊僅保留「國際視角差異」的補充解讀，避免重複敘述事實。今日無國際報導時註明「今日國際媒體暫無香港教育相關報導」。
-4. **保留原文連結**：每條新聞末尾請附上 `[原文](連結)` 方便點擊查閱。
+4. **保留原文連結**：每條新聞末尾請附上原文連結方便點擊查閱，格式規則：
+   * 單一來源：`[原文連結（媒體名）](連結)`
+   * 多個來源：「原文連結」一詞**只出現一次**，後續媒體僅以括號＋媒體名呈現：
+     `[原文連結（文匯報）](連結A) ｜（[點新聞](連結B)）｜（[星島頭條](連結C)）`
+     嚴禁寫成「原文連結（文匯報） ｜ 原文連結（點新聞）」這種重複形式。
 5. **語言風格**：使用流暢、道地的香港書面繁體中文，語氣客觀專業，總字數控制在 1600～2400 字之間。
 6. **嚴禁編造**：僅基於提供的數據進行歸納，若某個板塊今日無相關數據，可簡短註明「今日暫無重大新增動態」。
 7. **地域限定**：純外國教育新聞（如韓國、日本、台灣、歐美等地院校動態、外國高考政策，且與香港無直接關聯）一律不收，不納入簡報。（註：國際主流媒體針對**香港教育事件**的報導屬「🌐 國際媒體看香港教育」板塊，不受此條限制，必須保留。）
@@ -193,6 +197,19 @@ def clean_markdown_for_tts(md_text):
 
     out_parts = []
     for blk in blocks:
+        # 相關連結／原文連結行：提取其中的媒體名作為來源，然後整行移除（不朗讀，避免與「本條消息來源」重複）
+        block_sources = []
+        kept_lines = []
+        for ln in blk:
+            if ("相關連結" in ln or "原文連結" in ln) and "](http" in ln:
+                for link_text in re.findall(r'\[([^\]]+)\]\(https?://[^)]+\)', ln):
+                    m = re.search(r'[（(]([^）)]+)[）)]', link_text)
+                    name = m.group(1).strip() if m else link_text.strip()
+                    if name and name not in ("原文連結", "原文") and name not in block_sources:
+                        block_sources.append(name)
+                continue  # 該行不進入口播稿
+            kept_lines.append(ln)
+        blk = kept_lines
         text = "\n".join(blk)
 
         # 先移除連結，避免把連結文字誤當來源
@@ -203,6 +220,8 @@ def clean_markdown_for_tts(md_text):
         # 收集塊內所有來源標註（`[來源]` 或 [來源]），隨後從正文中刪除
         sources = re.findall(r'`?\[([^]]+)\]`?', text)
         text = re.sub(r'`?\[([^]]+)\]`?', '', text)
+        for s in block_sources:
+            sources.append(s)
 
         # 編號後停頓約 0.3 秒：「1. 標題」→「1，標題」
         text = re.sub(r'(?m)^(\s*)(\d+)[\.、．]\s*', r'\1\2，', text)
@@ -225,8 +244,12 @@ def clean_markdown_for_tts(md_text):
             for grp in sources:
                 for part in re.split(r'[、,，/]', grp):
                     p = part.strip()
-                    if p and p != "原文" and p not in uniq:
-                        uniq.append(p)
+                    if not p or p == "原文":
+                        continue
+                    # 智能去重：與已有名稱互為包含（如「橙新聞」vs「橙新聞 - 鄧飛觀點」）則跳過
+                    if any(p in q or q in p for q in uniq):
+                        continue
+                    uniq.append(p)
             if uniq:
                 if text.endswith("。"):
                     text = text[:-1]
