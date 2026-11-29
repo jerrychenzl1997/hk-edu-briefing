@@ -475,7 +475,7 @@ def main():
     with open("event_tracker.json", "w", encoding="utf-8") as f:
         json.dump(updated_tracker, f, ensure_ascii=False, indent=2)
 
-    push_to_wechat(f"📰 香港教育新聞早報 ({TODAY_STR})", briefing_md)
+    push_to_wechat(f"📰 GitHub每日香港教育简报 ({TODAY_STR})", briefing_md)
     print("All tasks finished successfully.")
 
 
