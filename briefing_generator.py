@@ -14,6 +14,7 @@ HKT = pytz.timezone('Asia/Hong_Kong')
 NOW_HKT = datetime.datetime.now(HKT)
 TODAY_STR = NOW_HKT.strftime("%Y年%m月%d日")
 UPDATE_TIME_STR = NOW_HKT.strftime("%H:%M")
+WEEKDAY_CN = "星期" + "一二三四五六日"[NOW_HKT.weekday()]
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
@@ -60,6 +61,7 @@ def generate_briefing_with_gemini(news_list, history_events):
 {json.dumps(news_list, ensure_ascii=False, indent=2)}
 
 【編審與排版鐵律】：
+0. **日期與星期（嚴格遵從，禁止自行推算）**：今天是 {TODAY_STR}（{WEEKDAY_CN}），全部以香港時間為準。簡報頭部「發佈日期」必須嚴格寫作「發佈日期：{TODAY_STR}（{WEEKDAY_CN}）」，嚴禁自行推算或修改星期與日期。
 1. **高度去重與合併**：多間傳媒報導同一件事時，必須合併為一條，並在括號內註明所有報導媒體名稱（如：`[明報、HK01、RTHK]`）。
 2. **連續報導事件自動標記規則**：
    - 對比【昨日/近期持續追蹤事件參考】與今日新聞：
