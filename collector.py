@@ -41,6 +41,9 @@ TRACK_A_FB_PAGES = [
     {"name": "鄧飛議員", "url": "https://www.facebook.com/tangfei.hk"}
 ]
 
+# 重點收集作者（星島專欄作家）：標題命中作者名即視為教育簡報內容，不受教育詞/外國過濾限制
+PRIORITY_AUTHORS = ["何漢權", "李伊瑩"]
+
 AD_KEYWORDS = [
     "BB手語", "流感針", "親子好去處", "即睇活動詳情", "湯水", "食滯", "食譜",
     "低至", "推介", "買一送一", "營養師推薦", "紙包飲品卡路里", "快手靚湯", "治癒系繪本",
@@ -207,7 +210,9 @@ def collect_google_news_hk():
         ("香港 教育 OR 教育局 OR DSE OR 學校 OR 升學 OR 派位 OR 選校 OR 學界 OR 校園 site:youtube.com", True),
         ("site:hk01.com 教育 OR DSE OR 學校 OR 小學 OR 中學 OR 教師 OR 校長 OR 大學 OR 課程 OR 收生 OR AI", False),
         ("site:stheadline.com 教育 OR DSE OR 學校 OR 小學 OR 中學 OR 教師 OR 校長 OR 大學 OR 課程 OR 收生", False),
-        ("site:stheadline.com 何漢權 when:30d", False),
+        ("site:stheadline.com 何漢權 when:30d", "col"),
+        ("site:stheadline.com 李伊瑩 when:30d", "col"),
+        ("site:stheadline.com 來論 when:30d", "col"),
         ("site:mingpao.com 教育 OR DSE OR 學校 OR 小學 OR 中學 OR 教師 OR 校長 OR 大學 OR 課程 OR 收生", False),
         ("site:hkej.com 教育 OR 教師 OR 學校 OR 大學 OR 校長 OR DSE OR 升學 OR 教育局 OR 招生", False),
         ("site:scmp.com Hong Kong education OR university OR DSE OR students", False),
@@ -234,10 +239,16 @@ def collect_google_news_hk():
                 src_name = parts[1] if len(parts) > 1 else "港媒綜合"
                 if is_ad_or_evergreen(clean_title, link):
                     continue
-                if is_foreign_news(clean_title):
-                    continue
-                if require_edu and not is_edu(clean_title):
-                    continue
+                # require_edu == "col"：本地專欄查詢（教育現場/來論/重點作者）——
+                # 標題須含教育詞或重點作者名；豁免外國新聞過濾（本地作者評論外國話題屬正常）
+                if require_edu == "col":
+                    if not is_edu(clean_title) and not any(a in clean_title for a in PRIORITY_AUTHORS):
+                        continue
+                else:
+                    if is_foreign_news(clean_title):
+                        continue
+                    if require_edu and not is_edu(clean_title):
+                        continue
                 seen_links.add(link)
                 q_count += 1
                 results.append({
@@ -478,7 +489,8 @@ def collect_apify_track_b(today_news):
 
 
 def collect_stheadline_sitemap():
-    """直連星島頭條網 Google News sitemap，補捕未被 Google News 收錄的「教育現場」專欄（何漢權）文章。
+    """直連星島頭條網 Google News sitemap，補捕未被 Google News 收錄的本地教育專欄文章。
+    收錄範圍：教育現場專欄（何漢權）、李伊瑩（重點作者）、來論專欄教育文章。
     sitemap 覆蓋最近約 7-8 天全部文章（約 900 條），含標題與精確發布時間，按香港時間過濾 26 小時窗口。"""
     results = []
     try:
@@ -494,8 +506,12 @@ def collect_stheadline_sitemap():
         count = 0
         for loc, pub_dt, raw_title in entries:
             title = re.sub(r"\s+", " ", raw_title).strip()
-            # 只收「教育現場」專欄（何漢權）文章
-            if "教育現場" not in title and "何漢權" not in title:
+            # 重點專欄/作者：標題命中即收（教育現場＝何漢權；李伊瑩等重點作者）
+            is_priority_column = ("教育現場" in title
+                                  or any(a in title for a in PRIORITY_AUTHORS))
+            # 來論專欄：只收教育相關文章
+            is_lailun_edu = "來論" in title and is_edu(title)
+            if not is_priority_column and not is_lailun_edu:
                 continue
             try:
                 dt = datetime.datetime.fromisoformat(pub_dt.strip())
@@ -507,9 +523,7 @@ def collect_stheadline_sitemap():
                 continue
             if is_ad_or_evergreen(title, loc):
                 continue
-            # 教育現場為本地專欄（何漢權），標題涉及外國話題（如「美國擁槍文化｜教育現場」）屬香港作者評論，不套用外國新聞過濾
-            if "教育現場" not in title and is_foreign_news(title):
-                continue
+            # 上述條件已確保只收本地專欄/重點作者文章，豁免外國新聞過濾
             results.append({
                 "title": title, "link": loc.strip(), "src": "星島頭條網",
                 "cat": "觀點評論", "dt": fmt_dt(dt), "desc": title
