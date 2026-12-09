@@ -5,6 +5,13 @@ on:
     - cron: '36 23 * * *'
   workflow_dispatch:
 
+# 本地 07:35 workflow_dispatch 与 GitHub 07:36 schedule 只差 1 分钟，
+# 不加并发限制时两个 run 会同时跑完整链路、重复推送 PushPlus。
+# 排队后 schedule run 启动时，duplicate-run guard 会发现当日简报已存在并跳过。
+concurrency:
+  group: daily-briefing
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
