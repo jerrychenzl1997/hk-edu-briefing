@@ -73,6 +73,9 @@ def is_ad_or_evergreen(title, url=""):
         return True
     if re.search(r'\d+校網|校園天地|DSE\s*20\d\d\s*報名指南|持續進修基金.*懶人包', title):
         return True
+    # 港股代號快訊（如「思考樂教育(01769) 其他-雜項」）屬財經噪音，非教育新聞
+    if re.search(r'\(\d{4,5}\)|\(\d{4,5}\.HK\)', title):
+        return True
     return False
 
 
@@ -205,6 +208,7 @@ def collect_google_news_hk():
         ("site:hk01.com 教育 OR DSE OR 學校 OR 小學 OR 中學 OR 教師 OR 校長 OR 大學 OR 課程 OR 收生 OR AI", False),
         ("site:stheadline.com 教育 OR DSE OR 學校 OR 小學 OR 中學 OR 教師 OR 校長 OR 大學 OR 課程 OR 收生", False),
         ("site:mingpao.com 教育 OR DSE OR 學校 OR 小學 OR 中學 OR 教師 OR 校長 OR 大學 OR 課程 OR 收生", False),
+        ("site:hkej.com 教育 OR 教師 OR 學校 OR 大學 OR 校長 OR DSE OR 升學 OR 教育局 OR 招生", False),
         ("site:scmp.com Hong Kong education OR university OR DSE OR students", False),
         ("site:thestandard.com.hk Hong Kong education OR university OR students", False)
     ]
@@ -217,7 +221,7 @@ def collect_google_news_hk():
             resp = requests.get(url, headers=HEADERS, timeout=15)
             feed = feedparser.parse(resp.content)
             q_count = 0
-            for e in feed.entries[:25]:
+            for e in feed.entries[:50]:
                 title = e.get("title", "").strip()
                 link = decode_google_news_url(e.get("link", "").strip())
                 dt = parse_rss_dt(e)
