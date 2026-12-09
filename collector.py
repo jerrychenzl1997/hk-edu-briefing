@@ -32,7 +32,8 @@ EDU_KEYWORDS = [
     "都大", "恒大", "樹仁", "VTC", "職訓局", "副學士", "高級文憑", "獎學金", "呈分試", "TSA", "學友社",
     "教聯會", "津小議會", "中學校長會", "輔導", "欺凌", "學童自殺", "三層應急機制", "研資局",
     "愛國主義工作小組", "愛國主義教育工作小組", "爱国主义工作小组", "立法會議員鄧飛", "立法会议员邓飞", "鄧飛", "邓飞",
-    "高校", "北都", "大學城", "航天", "太空人", "升學", "學界", "開班", "辦學", "祖苗", "聯招"
+    "高校", "北都", "大學城", "航天", "太空人", "升學", "學界", "開班", "辦學", "祖苗", "聯招",
+    "考試", "考場", "教學", "校園", "師資"
 ]
 
 TRACK_A_FB_PAGES = [
@@ -213,6 +214,10 @@ def collect_google_news_hk():
         ("site:stheadline.com 何漢權 when:30d", "col"),
         ("site:stheadline.com 李伊瑩 when:30d", "col"),
         ("site:stheadline.com 來論 when:30d", "col"),
+        ("site:mingpao.com 聞風筆動 when:7d", "col"),
+        ("site:mingpao.com 筆陣 when:7d", "col"),
+        ("site:mingpao.com 教育心語 when:7d", "col"),
+        ("site:mingpao.com 社評 when:7d", "col"),
         ("site:mingpao.com 教育 OR DSE OR 學校 OR 小學 OR 中學 OR 教師 OR 校長 OR 大學 OR 課程 OR 收生", False),
         ("site:hkej.com 教育 OR 教師 OR 學校 OR 大學 OR 校長 OR DSE OR 升學 OR 教育局 OR 招生", False),
         ("site:scmp.com Hong Kong education OR university OR DSE OR students", False),
@@ -529,7 +534,7 @@ def collect_stheadline_sitemap():
                 "cat": "觀點評論", "dt": fmt_dt(dt), "desc": title
             })
             count += 1
-        print(f"[INFO] stheadline sitemap (教育現場專欄): {count} items (parsed {len(entries)} entries)")
+        print(f"[INFO] stheadline sitemap (教育現場/來論/重點作者專欄): {count} items (parsed {len(entries)} entries)")
     except Exception as ex:
         print(f"[WARN] stheadline sitemap failed: {ex}")
     return results
