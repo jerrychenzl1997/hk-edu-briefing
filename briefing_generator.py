@@ -45,6 +45,45 @@ def load_json_safe(filepath, default_val):
     return default_val
 
 
+# 句尾來源標註（可被反引號包裹），後方不緊跟 "(" 即不是 markdown 超連結
+SOURCE_TAG_RE = re.compile(r'\s*`?\[([^[\]`]+)\]`?(?!\()')
+
+
+def format_briefing_text(md_text):
+    """簡報輸出排版優化（寫檔/轉 TTS/推送前統一執行）：
+    1) 刪除每條新聞句尾的 `[媒體名、媒體名]` 來源標註（markdown 超連結 `[文字](網址)` 不受影響）；
+    2) 「相關連結」行統一為：`[媒體名A](連結A) ｜ [媒體名B](連結B)`——保留可點擊的超連結，
+       但鏈接文字只顯示媒體名（去括號、去「原文連結」字樣，渲染後不顯示網址）。"""
+    out_lines = []
+    for ln in md_text.split("\n"):
+        if "相關連結" in ln:
+            pairs = []  # (媒體名, 連結)
+            for text, url in re.findall(r'\[([^\]]+)\]\((https?://[^)]*)\)', ln):
+                t = text.strip()
+                if t in ("原文", "原文連結"):
+                    continue
+                m = re.match(r'^原文連結[（(]([^）)]+)[）)]$', t)
+                n = m.group(1).strip() if m else t
+                if n:
+                    pairs.append((n, url))
+            if pairs:
+                head = re.split(r'[：:]', ln, maxsplit=1)[0].rstrip()
+                out_lines.append(f"{head}：" + " ｜ ".join(f"[{n}]({u})" for n, u in pairs))
+            else:
+                # 無有效連結（如僅有 [原文]）→ 整行刪除
+                pass
+            continue
+        # 刪除句尾 `[媒體名]` 來源標註
+        ln = SOURCE_TAG_RE.sub(
+            lambda m: "" if ("http" not in m.group(1) and len(m.group(1).strip()) < 60) else m.group(0),
+            ln,
+        )
+        # 清理刪除標註後留下的「空格＋標點」
+        ln = re.sub(r'[ \t]+([。，、；：？！。」』）])', r'\1', ln)
+        out_lines.append(ln)
+    return "\n".join(out_lines)
+
+
 def generate_briefing_with_gemini(news_list, history_events):
     if not GEMINI_API_KEY:
         raise ValueError("缺少環境變量 GEMINI_API_KEY")
@@ -62,7 +101,7 @@ def generate_briefing_with_gemini(news_list, history_events):
 
 【編審與排版鐵律】：
 0. **日期與星期（嚴格遵從，禁止自行推算）**：今天是 {TODAY_STR}（{WEEKDAY_CN}），全部以香港時間為準。簡報頭部「發佈日期」必須嚴格寫作「發佈日期：{TODAY_STR}（{WEEKDAY_CN}）」，嚴禁自行推算或修改星期與日期。
-1. **高度去重與合併**：多間傳媒報導同一件事時，必須合併為一條，並在括號內註明所有報導媒體名稱（如：`[明報、HK01、RTHK]`）。
+1. **高度去重與合併**：多間傳媒報導同一件事時，必須合併為一條。報導媒體名稱一律只寫在該條新聞末尾的「相關連結」行；正文句子後面**嚴禁**附帶 `[媒體名]` 或 `[媒體名、媒體名]` 式來源標註。
 2. **連續報導事件自動標記規則**：
    - 對比【昨日/近期持續追蹤事件參考】與今日新聞：
    - 若某事件已**連續 2 天出現，且今日有 ≥3 篇報導**，請在該條新聞標題前加上 **`【跟進】`** 標籤。
@@ -79,11 +118,10 @@ def generate_briefing_with_gemini(news_list, history_events):
      * 處理方式：保留英文原題（或聯合早報中文原題），隨後以中文撰寫 1～2 句核心要點與視角解讀（該媒體的報導角度與本地媒體有何不同）。
      * 標註格式示例：`**International Perspective｜BBC：Hong Kong to restructure primary education**（BBC 從國民教育角度解讀小學課程重構…）[原文](連結)`
      * 若同一事件本地媒體已報導，在此板塊僅保留「國際視角差異」的補充解讀，避免重複敘述事實。今日無國際報導時註明「今日國際媒體暫無香港教育相關報導」。
-4. **保留原文連結**：每條新聞末尾請附上原文連結方便點擊查閱，格式規則：
-   * 單一來源：`[原文連結（媒體名）](連結)`
-   * 多個來源：「原文連結」一詞**只出現一次**，後續媒體僅以括號＋媒體名呈現：
-     `[原文連結（文匯報）](連結A) ｜（[點新聞](連結B)）｜（[星島頭條](連結C)）`
-     嚴禁寫成「原文連結（文匯報） ｜ 原文連結（點新聞）」這種重複形式。
+4. **相關連結格式（嚴格遵守）**：每條新聞末尾以一行「相關連結」列出信源，媒體名做成 Markdown 超連結（點擊可跳原文），但**鏈接文字只寫媒體名**：不寫「原文連結」字樣、不加括號，媒體名之間用「｜」分隔（渲染後只顯示媒體名，不顯示網址）：
+   * 單一來源：`[香港電台RTHK](連結)`
+   * 多個來源：`[香港電台RTHK](連結A) ｜ [香港01](連結B) ｜ [信報網站](連結C)`
+   * 行首可沿用項目符號與粗體（如 `* **相關連結**：…`），冒號後只允許「[媒體名](連結)」與「｜」。
 5. **語言風格**：使用流暢、道地的香港書面繁體中文，語氣客觀專業，總字數控制在 1600～2400 字之間。
 6. **嚴禁編造**：僅基於提供的數據進行歸納，若某個板塊今日無相關數據，可簡短註明「今日暫無重大新增動態」。
 7. **地域限定**：純外國教育新聞（如韓國、日本、台灣、歐美等地院校動態、外國高考政策，且與香港無直接關聯）一律不收，不納入簡報。（註：國際主流媒體針對**香港教育事件**的報導屬「🌐 國際媒體看香港教育」板塊，不受此條限制，必須保留。）
@@ -203,7 +241,24 @@ def clean_markdown_for_tts(md_text):
         block_sources = []
         kept_lines = []
         for ln in blk:
-            if ("相關連結" in ln or "原文連結" in ln) and "](http" in ln:
+            if "相關連結" in ln:
+                # 「相關連結」行不朗讀，但提取媒體名作為本條新聞的播報來源
+                # 兼容兩種格式：純文字（相關連結：A｜B）與舊 markdown 連結格式
+                names = []
+                if "](http" in ln:
+                    for link_text in re.findall(r'\[([^\]]+)\]\(https?://[^)]+\)', ln):
+                        m = re.search(r'[（(]([^）)]+)[）)]', link_text)
+                        name = m.group(1).strip() if m else link_text.strip()
+                        if name and name not in ("原文連結", "原文"):
+                            names.append(name)
+                else:
+                    tail = re.split(r'[：:]', ln, maxsplit=1)[-1]
+                    names = [x.strip(' `*（）()　\t') for x in tail.split("｜")]
+                for name in names:
+                    if name and name not in block_sources:
+                        block_sources.append(name)
+                continue  # 該行不進入口播稿
+            if ("原文連結" in ln) and "](http" in ln:
                 for link_text in re.findall(r'\[([^\]]+)\]\(https?://[^)]+\)', ln):
                     m = re.search(r'[（(]([^）)]+)[）)]', link_text)
                     name = m.group(1).strip() if m else link_text.strip()
@@ -522,6 +577,8 @@ def main():
         hot_keywords = []
     else:
         briefing_md, hot_keywords = generate_briefing_with_gemini(news_list, history_events)
+        # 輸出排版優化：刪除句尾來源標註、統一「相關連結」行格式
+        briefing_md = format_briefing_text(briefing_md)
 
     with open("latest_briefing.md", "w", encoding="utf-8") as f:
         f.write(briefing_md)
