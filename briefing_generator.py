@@ -426,6 +426,20 @@ def update_event_tracker(briefing_md, hot_keywords, old_tracker):
     return tracker[-3:]
 
 
+# PushPlus 服务端限制：转成 HTML 后内容不能超过 2 万字。
+# 简报里的 Google News 跳转链接很长，markdown 转 HTML 时每个链接会膨胀
+# （href 属性 + 链接文字各出现一次），所以按「估算 HTML 后长度」做安全截断。
+PUSHPLUS_HTML_LIMIT = 19000  # 留 1000 字安全余量
+
+
+def _estimate_html_length(md_text):
+    """粗略估算 markdown 渲染成 HTML 后的长度（链接膨胀是主因）。"""
+    total = len(md_text)
+    for u in re.findall(r'https?://[^)\s]+', md_text):
+        total += len('<a target="_blank" rel="noopener noreferrer" href="') + len(u) + len('"></a>')
+    return total
+
+
 def push_to_wechat(title, markdown_content):
     if not PUSHPLUS_TOKEN:
         print("[INFO] 未配置 PUSHPLUS_TOKEN，跳過微信推送。")
@@ -439,16 +453,63 @@ def push_to_wechat(title, markdown_content):
             f"> 👉 [點擊打開手機端語音早報網頁]({pages_url})\n\n---\n\n"
         )
 
+    content = header_banner + markdown_content
+
+    # 內容超限保護：按段落逐塊累加、用「估算 HTML 長度」精確截斷（鏈接在 HTML 中會膨脹，
+    # 單純按 markdown 字符數截斷會仍然超限），並附上完整版網頁連結。
+    if _estimate_html_length(content) > PUSHPLUS_HTML_LIMIT:
+        pages_hint = pages_url or '(無網頁連結)'
+        notice = (
+            f"\n\n---\n\n⚠️ 今日簡報內容較長，超過微信推送 2 萬字上限，此處僅保留前半部分。\n"
+            f"🎧 完整版（全文 + 語音播報）請點擊：{pages_hint}"
+        )
+        body_limit = PUSHPLUS_HTML_LIMIT - _estimate_html_length(notice)
+
+        blocks = content.split("\n\n")
+        kept = []
+        for blk in blocks:
+            candidate = kept + [blk]
+            if _estimate_html_length("\n\n".join(candidate)) > body_limit:
+                break
+            kept.append(blk)
+
+        if kept:
+            body = "\n\n".join(kept)
+        else:
+            # 極端情況：第一個段落本身就超限，按字符硬切（不影響正常簡報）
+            body = content[:body_limit]
+        content = body.rstrip() + notice
+        print(f"[WARN] 推送內容超過 HTML {PUSHPLUS_HTML_LIMIT} 字上限，已截斷（完整版在網頁）")
+
     url = "http://www.pushplus.plus/send"
     payload = {
         "token": PUSHPLUS_TOKEN,
         "title": title,
-        "content": header_banner + markdown_content,
+        "content": content,
         "template": "markdown",
         "topic": os.environ.get("PUSHPLUS_TOPIC", "hk-edu-briefing-Git").strip()
     }
-    resp = requests.post(url, json=payload, timeout=20)
-    print(f"PushPlus 推送結果：{resp.text}")
+
+    # 失敗自動重試一次（臨時風控/網絡抖動），最終失敗則拋錯讓 GitHub Actions 顯紅
+    last_err = None
+    for attempt in range(2):
+        try:
+            resp = requests.post(url, json=payload, timeout=20)
+            print(f"PushPlus 推送結果：{resp.text}")
+            result = resp.json()
+            if result.get("code") == 200:
+                return
+            last_err = RuntimeError(f"PushPlus 推送失敗: {resp.text[:300]}")
+            print(f"[WARN] PushPlus 返回非 200（第 {attempt + 1} 次），30 秒後重試...")
+        except RuntimeError as ex:
+            last_err = ex
+        except Exception as ex:
+            last_err = ex
+            print(f"[WARN] PushPlus 請求異常（第 {attempt + 1} 次）: {ex}")
+        if attempt < 1:
+            time.sleep(30)
+
+    raise last_err if last_err else RuntimeError("PushPlus 推送失敗（未知原因）")
 
 
 def main():
