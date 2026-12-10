@@ -29,7 +29,7 @@ jobs:
         id: guard
         run: |
           TODAY=$(TZ=Asia/Hong_Kong date +"%Y年%m月%d日")
-                    if false; then  # 临时禁用，重推后恢复原行
+                     if [ -f latest_briefing.md ] && head -50 latest_briefing.md | grep -q "$TODAY"; then
             echo "Today's briefing ($TODAY) already generated - skipping this duplicate run (no push)"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
