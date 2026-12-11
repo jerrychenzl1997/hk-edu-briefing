@@ -6,3 +6,4 @@ google-genai
 pytz
 edge-tts
 markdown
+zhconv

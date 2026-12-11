@@ -4,11 +4,16 @@ import json
 import time
 import asyncio
 import datetime
+import difflib
 import requests
 import pytz
 import markdown
 import edge_tts
 from google import genai
+try:
+    import zhconv
+except ImportError:
+    zhconv = None
 
 HKT = pytz.timezone('Asia/Hong_Kong')
 NOW_HKT = datetime.datetime.now(HKT)
@@ -26,6 +31,69 @@ GEMINI_FALLBACK_MODELS = [
 ]
 PUSHPLUS_TOKEN = os.environ.get("PUSHPLUS_TOKEN", "").strip()
 GITHUB_REPOSITORY = os.environ.get("GITHUB_REPOSITORY", "").strip()
+
+# ---- 簡繁字庫（TTS 用）----------------------------------------------------------------
+# 站內 HTML 簡繁切換用的自建字庫 zh.js（_mk_zhjs.py 生成：單字 2730 組、語料回歸差異 0 處），
+# 其單字默認值取自 zhconv —— 兩邊同源同標準。TTS 繁→簡轉換用 zhconv，頁面與音頻字形一致。
+ZHJS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zh.js")
+
+
+def load_zhjs_reverse_map(path=ZHJS_PATH):
+    """解析 zh.js 的 S（簡）/T（繁）單字表，構建繁→簡反查表（2715 條唯一鍵）。"""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            js = f.read()
+        S = re.search(r'var S = "([^"]*)"', js).group(1)
+        T = re.search(r'var T = "([^"]*)"', js).group(1)
+        rev = {}
+        for s_ch, t_ch in zip(S, T):
+            rev.setdefault(t_ch, s_ch)
+        return rev, len(S)
+    except Exception as ex:
+        print(f"[WARN] zh.js 加載失敗（僅影響審計，不影響合成）：{ex}")
+        return None, 0
+
+
+ZHJS_REV, ZHJS_PAIRS = load_zhjs_reverse_map()
+
+
+def to_simplified(trad_text):
+    """繁→簡（zhconv，詞組級上下文轉換）。zhconv 不可用時原樣返回並告警。"""
+    if zhconv is None:
+        print("[WARN] zhconv 未安裝，語音文本保持繁體（pip install zhconv）")
+        return trad_text
+    return zhconv.convert(trad_text, "zh-hans")
+
+
+def zhjs_audit(trad_text, simp_text, log_path="zhjs_audit.log"):
+    """逐段審計 zhconv 繁→簡轉換結果與站內 zh.js 字庫的差異，寫入日誌。
+    詞組級上下文修正如「乾隆」不轉「干隆」屬預期，只上報不改寫。"""
+    if not ZHJS_REV or zhconv is None:
+        return
+    diffs = []
+    for para in trad_text.split("\n"):
+        if not para.strip():
+            continue
+        conv = zhconv.convert(para, "zh-hans")
+        char_map = "".join(ZHJS_REV.get(ch, ch) for ch in para)
+        if conv == char_map:
+            continue
+        sm = difflib.SequenceMatcher(None, char_map, conv)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                continue
+            ctx_l = char_map[max(0, i1 - 6):i1]
+            ctx_r = char_map[i2:i2 + 6]
+            diffs.append(
+                f"段落「{para[:18]}…」片段：字庫單字[{char_map[i1:i2]}] vs zhconv[{conv[j1:j2]}]"
+                f"（上下文 …{ctx_l}|{ctx_r}…）"
+            )
+    stamp = datetime.datetime.now(HKT).strftime("%Y-%m-%d %H:%M:%S")
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(f"[{stamp}] TTS 簡繁審計：zh.js {ZHJS_PAIRS} 組單字（反查 {len(ZHJS_REV)} 條），差異 {len(diffs)} 處\n")
+        for d in diffs:
+            f.write(f"  - {d}\n")
+    print(f"[INFO] zh.js 簡繁審計：差異 {len(diffs)} 處（詞組級上下文修正屬預期，僅上報，詳見 {log_path}）")
 
 
 def get_pages_url():
@@ -210,7 +278,7 @@ def clean_markdown_for_tts(md_text):
     """將簡報 Markdown 轉為口播稿：
     1. 刪除頭部說明（標題/發佈日期/主編），從第一個內容板塊開始；
     2. 正文中「據XX報導」式來源標註全部移除，改為整條新聞播報完後一次性說明來源；
-    3. 頭條編號後停頓約 0.3 秒（逗號），標題內中日文字間的空格停頓約 0.5 秒（省略號）。
+    3. 頭條編號後停頓約 0.3 秒（逗號），標題內中日文字間的空格停頓約 0.3 秒（逗號）。
     edge-tts 不支援 SSML 停頓標籤，停頓一律用標點近似實現。"""
     lines = md_text.split("\n")
 
@@ -280,19 +348,23 @@ def clean_markdown_for_tts(md_text):
         for s in block_sources:
             sources.append(s)
 
-        # 編號後停頓約 0.3 秒：「1. 標題」→「1，標題」
-        text = re.sub(r'(?m)^(\s*)(\d+)[\.、．]\s*', r'\1\2，', text)
+        # 編號後停頓約 0.3 秒：「1. 標題」→「1，標題」（兼容「#### 1. 標題」等 Markdown 標題前綴）
+        text = re.sub(r'(?m)^(\s*#+\s*|\s*)(\d+)[\.、．]\s*', r'\1\2，', text)
 
-        # 符號清理（emoji、Markdown 標記、反引號等）
-        text = re.sub(r'[📌📱🏫🎓🌐📰*#>`\-_|]', ' ', text)
+        # 符號清理（emoji、Markdown 標記、反引號等）——直接刪除不留空格，
+        # 避免殘留空格被下一條規則轉成長停頓、把詞語硬切成兩段
+        text = re.sub(r'[📌📱🏫🎓🌐📰🎙*#>`\-_|\uFE0F]', '', text)
 
-        # 標題內中日文字間的空格 → 停頓約 0.5 秒（省略號）
-        # 僅處理漢字/中文括引號/數字兩側的空格，避免破壞英文單詞間空格
-        text = re.sub(r'(?<=[\u4e00-\u9fff」』）】\d])\s+(?=[\u4e00-\u9fff「『（【\d])', '……', text)
+        # 標題內中日文字間的空格 → 短停頓（逗號，約 0.3 秒）。
+        # 不再用「……」：省略號在 edge-tts 中是硬韻律邊界，會把詞語拆成兩段朗讀；
+        # 逗號停頓較短且韻律連貫。僅處理漢字/中文括引號/數字兩側的空格，避免破壞英文單詞間空格
+        text = re.sub(r'(?<=[\u4e00-\u9fff」』）】\d])\s+(?=[\u4e00-\u9fff「『（【\d])', '，', text)
 
         # 壓縮多餘空白
         text = re.sub(r'[ \t]{2,}', ' ', text)
         text = re.sub(r'\n{2,}', '\n', text)
+        # 標點前殘留空格清理（如「姿態 。」→「姿態。」），避免 TTS 出現不自然斷句
+        text = re.sub(r'[ \t]+([。！？；，）」』])', r'\1', text)
         text = text.strip()
 
         # 整條新聞播報完，一次性說明來源
@@ -584,8 +656,12 @@ def main():
         f.write(briefing_md)
 
     try:
-        speech_text = clean_markdown_for_tts(briefing_md)
-        asyncio.run(generate_tts_audio_async(speech_text, "latest_briefing.mp3"))
+        speech_text_trad = clean_markdown_for_tts(briefing_md)
+        # 繁→簡後再合成語音：普通話 TTS（zh-CN-XiaoxiaoNeural）對簡體文本發音更準確，
+        # 轉換用 zhconv，與站內 zh.js 字庫同源同標準，並逐段審計差異寫入日誌
+        speech_text_simp = to_simplified(speech_text_trad)
+        zhjs_audit(speech_text_trad, speech_text_simp)
+        asyncio.run(generate_tts_audio_async(speech_text_simp, "latest_briefing.mp3"))
     except Exception as ex:
         print(f"[WARN] TTS error: {ex}")
 
