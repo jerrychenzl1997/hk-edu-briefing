@@ -2,10 +2,14 @@ name: Daily HK Education Briefing
 
 on:
   schedule:
-    - cron: '36 23 * * *'
+    # 00:36 UTC = 08:36 HK，纯备援：主链路是本地 07:35 的 gh workflow_dispatch。
+    # GitHub schedule 只会延迟、不会提前触发，因此永远不会落进香港 00:00-07:35
+    # 的坏窗口抢先生成简报（2026-12-16 凌晨 01:08 误发即由此导致，旧值 36 23 * * *）。
+    # 准时/延迟触发时若当日简报已存在，duplicate-run guard 会自动跳过。
+    - cron: '36 0 * * *'
   workflow_dispatch:
 
-# 本地 07:35 workflow_dispatch 与 GitHub 07:36 schedule 只差 1 分钟，
+# 本地 07:35 workflow_dispatch 为主链路，08:36 schedule 仅作备援，
 # 不加并发限制时两个 run 会同时跑完整链路、重复推送 PushPlus。
 # 排队后 schedule run 启动时，duplicate-run guard 会发现当日简报已存在并跳过。
 concurrency:
